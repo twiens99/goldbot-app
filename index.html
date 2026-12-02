@@ -2301,7 +2301,7 @@ function offRegimesLine(){
    is no service worker, so a stale copy is normal and expected. What was
    missing is any way to SAY so. publish.py rewrites this line as it commits;
    "dev" means the file was never published, which is what the preview shows. */
-const APP_BUILD = "20261126-195807";
+const APP_BUILD = "20261202-163314";
 
 let FLEET = [], LEDGER = [], SEEDS = [], FAILURES = [], BUCKETS = [], TIMELINES = [];
 let CURVES = [];
@@ -22457,8 +22457,8 @@ function pgByVersion(S){
    (live trades back into the tests). Data: d.live_loop (app_snapshot.collect_live_loop) with the ledger, checkpoints
    and switches the snapshot already carries. */
 let LOOP = null;            // d.live_loop
-const LP_BLOCKS = [["now", "Now"], ["changes", "Changes"], ["checks", "Checks"], ["feedback", "Feedback"],
-                   ["slots", "Slots"]];
+const LP_BLOCKS = [["now", "Now"], ["learn", "Learning"], ["changes", "Changes"], ["checks", "Checks"],
+                   ["feedback", "Feedback"], ["slots", "Slots"]];
 const LP = {filt: "all", all: false};
 const LP_KIND = {round: ["Round", "gold"], orig: ["Original test", "ckhold"], retest: ["Re-test", "ckhold"],
                  unseen: ["Unseen years", "warn"], ck: ["Checkpoint", "range"], hand: ["By hand", "bull"]};
@@ -22774,6 +22774,7 @@ function renderLoop(){
          'the update.</div>') + '</div>';
   return '<div class="home">' + back + secBar("lp", LP_BLOCKS) +
     `<div class="lv-blk" id="lpb-now"><div class="section-label">Now</div>${card(lpNowHtml())}</div>` +
+    `<div class="lv-blk" id="lpb-learn"><div class="section-label">Learning</div>${card(lpLearnHtml())}</div>` +
     `<div class="lv-blk" id="lpb-changes"><div class="section-label">Changes this epoch</div>${card(lpChangesHtml())}</div>` +
     `<div class="lv-blk" id="lpb-checks"><div class="section-label">Checks a pick must pass</div>${card(lpChecksHtml())}` +
     `</div>` +
@@ -22801,6 +22802,51 @@ function lpSlotsHtml(){
   };
   return s.rows.map(line).join("") + `<div class="tnote">${esc(s.rule || "")}</div>`;
 }
+/* 2026-12-02 -- THE LEARNING BLOCK (app_snapshot._loop_learning <- LIVE\learning\learning.json, written by
+   _tools\learning.py). Trevor: "Can we implement the app where we have the live loop into the live dial? All that info
+   that we are doing can go in that page." Every candidate change -- live, being built, ready, on the bench, held --
+   with what its bench said against today (today -> the candidate). Done and dropped ones wait under "Show all". */
+const LN_ST = {live: ["Live", "ckok"], building: ["Building", "gold"], ready: ["Ready to build", "gold"],
+               bench: ["On the bench", "ckhold"], screen: ["Screening", "ckhold"], held: ["Held", "ckhold"],
+               done: ["Done", "ckok"], dropped: ["Dropped", "warn"]};
+const LN_ORDER = ["live", "building", "ready", "bench", "screen", "held", "done", "dropped"];
+const LN = {all: false};
+function lnNum(v){
+  if(v == null || !isFinite(v)) return "—";
+  const a = Math.abs(v);
+  return (v < 0 ? "−" : "") + (a < 10 ? a.toFixed(2) : a.toFixed(1));
+}
+function lpLearnHtml(){
+  const L = LOOP && LOOP.learning, items = L && Array.isArray(L.items) ? L.items : [];
+  if(!items.length)
+    return '<div class="tnote">No learning record yet: the publisher that builds this has not taken the update.</div>';
+  const rank = x => { const i = LN_ORDER.indexOf(x.status); return i < 0 ? LN_ORDER.length : i; };
+  const sorted = items.slice().sort((a, b) => rank(a) - rank(b));
+  const open = sorted.filter(x => x.status !== "done" && x.status !== "dropped");
+  const shown = LN.all ? sorted : open;
+  const row = x => {
+    const st = LN_ST[x.status] || [x.status, "ckhold"];
+    const pr = x.progress ? `<span class="tby">· ${x.progress.done} of ${x.progress.of} runs</span>` : "";
+    const cmp = (x.compare || []).length ? (x.unit ? `<div class="tnote">${esc(x.unit)}</div>` : "") +
+      x.compare.map(r => `<div class="lv-line">${esc(r[0])}: <b>${lnNum(r[1])}</b> → <b>${lnNum(r[2])}</b></div>`)
+        .join("") : "";
+    return `<div class="sw-row"><div class="sw-h"><span class="chip ${st[1]}">${esc(st[0])}</span>` +
+      (x.kind ? `<span class="tby">${esc(x.kind)}</span>` : "") + pr + `</div>` +
+      `<div class="sw-s lp-t">${esc(x.title || x.id)}</div>` +
+      (x.what ? `<div class="tnote">${esc(x.what)}</div>` : "") + cmp +
+      (x.verdict ? `<div class="lv-line">${esc(x.verdict)}</div>` : "") +
+      (x.risk ? `<div class="lv-line warn">${esc(x.risk)}</div>` : "") +
+      (x.next ? `<div class="tnote">Next: ${esc(x.next)}</div>` : "") + `</div>`;
+  };
+  return (shown.length ? shown.map(row).join("") : '<div class="tnote">Nothing open right now.</div>') +
+    (sorted.length > shown.length
+      ? `<button type="button" class="lp-more" data-lnmore>Show all ${sorted.length}</button>` : "") +
+    `<div class="vhcap">Today → the candidate, from each bench. A change goes live when it beats today over the last ` +
+    `12 months on R and PF and the year before keeps its PF within 15 %. Updated ${esc(String(L.updated || "").slice(0, 10))}.</div>`;
+}
+document.addEventListener("click", e => {
+  if(e.target.closest("[data-lnmore]")){ LN.all = true; repaintLoop(); }
+});
 function repaintLoop(){
   const el = document.getElementById("page-loop");
   if(el) el.innerHTML = renderLoop();
