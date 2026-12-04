@@ -2301,7 +2301,7 @@ function offRegimesLine(){
    is no service worker, so a stale copy is normal and expected. What was
    missing is any way to SAY so. publish.py rewrites this line as it commits;
    "dev" means the file was never published, which is what the preview shows. */
-const APP_BUILD = "20261204-153753";
+const APP_BUILD = "20261204-155237";
 
 let FLEET = [], LEDGER = [], SEEDS = [], FAILURES = [], BUCKETS = [], TIMELINES = [];
 let CURVES = [];
@@ -22930,6 +22930,18 @@ function lpFeedHtml(){
     s2 = `<b>${led.trades}</b> live trade${led.trades === 1 ? "" : "s"} since ${esc(pgVer(led.from))} (` +
       vers.map(k => `${esc(pgVer(k))}: ${bv[k]}`).join(" · ") + `)` +
       (built != null ? ` · rebuilt ${esc(lvAgo(Math.max(0, now - built)))}` : "");
+  }
+  /* 2026-12-04 -- stage 2: the trade table (LIVE\\trades), live and backtest trades in one shape */
+  const tb = L.table;
+  if(tb){
+    const bv = tb.by_version || {};
+    const vk = (L.ea && bv[L.ea]) ? L.ea : Object.keys(bv).sort((a, b) => String(a).localeCompare(String(b), "en",
+      {numeric: true})).pop();
+    const v = vk ? bv[vk] : null;
+    s2 += `<div class="lv-line">Trade table: <b>${tb.live || 0}</b> live trades in all` +
+      (tb.readings != null ? ` (${tb.readings} with entry readings)` : "") +
+      (v ? ` · <b>${Number(v.trades || 0).toLocaleString("en")}</b> ${esc(pgVer(vk))} backtest trades in ` +
+           `${Number(v.runs || 0).toLocaleString("en")} tests` : "") + ` — one shape, side by side</div>`;
   }
   const s3 = rp ? `<b>${rp.matched}</b> of ${rp.replayed} replayed trades matched (live ${esc(lvSigned(rp.live_pips, 0))} ` +
       `pips, tester ${esc(lvSigned(rp.tester_pips, 0))})` + (rp.last_ran ? ` · last run ${esc(fmtWhen(rp.last_ran))}` : "") +
