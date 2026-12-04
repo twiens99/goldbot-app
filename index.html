@@ -2301,7 +2301,7 @@ function offRegimesLine(){
    is no service worker, so a stale copy is normal and expected. What was
    missing is any way to SAY so. publish.py rewrites this line as it commits;
    "dev" means the file was never published, which is what the preview shows. */
-const APP_BUILD = "20261202-163314";
+const APP_BUILD = "20261204-153753";
 
 let FLEET = [], LEDGER = [], SEEDS = [], FAILURES = [], BUCKETS = [], TIMELINES = [];
 let CURVES = [];
@@ -22461,9 +22461,96 @@ const LP_BLOCKS = [["now", "Now"], ["learn", "Learning"], ["changes", "Changes"]
                    ["feedback", "Feedback"], ["slots", "Slots"]];
 const LP = {filt: "all", all: false};
 const LP_KIND = {round: ["Round", "gold"], orig: ["Original test", "ckhold"], retest: ["Re-test", "ckhold"],
-                 unseen: ["Unseen years", "warn"], ck: ["Checkpoint", "range"], hand: ["By hand", "bull"]};
+                 unseen: ["Unseen years", "warn"], ck: ["Checkpoint", "range"], hand: ["By hand", "bull"],
+                 fleet: ["Fleet", "ckkind"], dial: ["Live dial", "ckok"], ea: ["EA & .set", "news"]};
 const LP_FILTERS = [["all", "All"], ["round", "Rounds"], ["checks", "Checks"], ["ck", "Checkpoints"],
-                    ["hand", "By hand"]];
+                    ["fleet", "Fleet"], ["hand", "By hand"], ["dial", "Live dial"], ["ea", "EA & .set"]];
+/* 2026-12-04 -- LIVE-LOOP STAGE 1: EVERY CHANGE, RECORDED AND SHOWN. Trevor: "The app side needs to reflect what we
+   are changing" -> "Yes, build stage 1". LOOP.changelog: every bucket save that moved a value or a hold (old -> new,
+   the cause, the copy), each value matched to the dial row that carried it; LOOP.live: every change to the live dial
+   and when the EA took it in (its own reload line, or a start), the live chart's .set, the EA's starts and updates;
+   LOOP.vps_update: an EA update waiting on the VPS. "Live" is the EA's own apply, not a guess by time. */
+const LP_CAUSE = {round: "Round", "keep original": "Original test", checkpoint: "Checkpoint", "live gate": "Live gate",
+  "trigger round": "Trigger round", "unseen check": "Unseen years", hold: "Hold", unhold: "Unhold", retire: "Retired",
+  migration: "Migration", tree: "Tree tool", tool: "Tool", "hand edit": "By hand", study: "Study", other: "Other"};
+const LP_TAKES = "on the VPS — the EA takes it in at its next hourly check while it holds no trade";
+function lpVal(v){
+  if(v == null) return "—";
+  if(typeof v === "boolean") return v ? "on" : "off";
+  if(Array.isArray(v)) return v.length ? v.join(" / ") : "none";
+  if(typeof v === "number" || (String(v).trim() !== "" && isFinite(Number(v)))) return swVal(Number(v));
+  return String(v);
+}
+function lpRowsText(rows, n){
+  const vs = (rows || []).map(c => c.field === "hold" ? `${lpName(c.name)} ${c.new ? "held" : "released"}`
+    : c.field === "added" ? `${lpName(c.name)} added at ${lpVal(c.new)}`
+    : c.field === "removed" ? `${lpName(c.name)} removed`
+    : c.field === "created" ? `a new bucket (${c.new} inputs)`
+    : String(c.field || "").indexOf("bucket.") === 0 ? `${spaceOut(String(c.field).slice(7))} ${lpVal(c.old)} → ${lpVal(c.new)}`
+    : `${lpName(c.name)} ${lpVal(c.old)} → ${lpVal(c.new)}`);
+  const more = (Number(n) || 0) - vs.length;
+  return vs.join(", ") + (more > 0 ? ` +${more} more` : "");
+}
+/* A decision's values against the dial rows that carried them (app_snapshot._loop_match, per value). */
+function lpClMark(recs){
+  const st = {};
+  let live = null;
+  (recs || []).forEach(r => {
+    Object.entries(r.states || {}).forEach(([k, n]) => { st[k] = (st[k] || 0) + n; });
+    if(r.live != null && (live == null || r.live > live)) live = r.live;
+  });
+  const vals = ["live", "waiting", "superseded", "next", "not_in_dial"].reduce((a, k) => a + (st[k] || 0), 0);
+  if(!vals) return st.held ? {k: "", t: "rounds leave a held input alone"} : null;
+  if(st.next) return {k: "wait", t: "… goes out with the next dial"};
+  if(st.waiting) return {k: "wait", t: "… " + LP_TAKES};
+  if(st.live === vals) return {k: "ok", t: `✓ live since ${fmtWhen(live)}`};
+  if(st.live) return {k: "ok", t: `✓ ${st.live} of ${vals} live since ${fmtWhen(live)}`};
+  if(st.superseded) return {k: "off", t: "– changed again before the EA took it in"};
+  return {k: "off", t: "– not in the live dial"};
+}
+/* "POSITION OPEN (from broker (live feed now.json))" -> "a position is open, by the broker" */
+function lpVerdict(v){
+  const s = String(v || ""), m = /^POSITION OPEN(?:\s*\(from ([a-z ]+))?/i.exec(s);
+  if(m) return "a position is open" + (m[1] ? `, by the ${m[1].trim().toLowerCase()}` : "");
+  return s.split(" (")[0].toLowerCase();
+}
+/* A decision whose values are known (an unseen-years write, a checkpoint's or a hand switch): the first live-dial
+   change at or after it that carries the same input, bucket and new value. null when the dial rows on hand do not
+   carry every value (the snapshot keeps the newest changes, a few rows each) -- then the EA's applies decide. */
+function lpDialMatch(e){
+  const dial = ((LOOP && LOOP.live && LOOP.live.dial) || []).slice().sort((a, b) => a.at - b.at);
+  if(!e.vals || !e.vals.length || !dial.length) return null;
+  const same = (a, b) => a == null || b == null ? a === b : Math.abs(Number(a) - Number(b)) <=
+    1e-6 * Math.max(1, Math.abs(Number(a)), Math.abs(Number(b)));
+  const hits = e.vals.map(v => {
+    for(const d of dial){
+      if(d.at < e.at - 300) continue;
+      const r = (d.rows || []).find(c => c.name === v.name && c.regime === e.regime &&
+        String(c.bucket_id) === String(e.bucket) && same(c.new, v.new));
+      if(r) return {state: r.state, live: d.live};
+    }
+    return null;
+  });
+  if(hits.some(h => h == null)) return null;
+  const st = {};
+  let live = null;
+  hits.forEach(h => { st[h.state] = (st[h.state] || 0) + 1; if(h.state === "live" && h.live != null && (live == null || h.live > live)) live = h.live; });
+  if(st.waiting) return {k: "wait", t: "… " + LP_TAKES};
+  if(st.live === hits.length) return {k: "ok", t: `✓ live since ${fmtWhen(live)}`};
+  if(st.live) return {k: "ok", t: `✓ ${st.live} of ${hits.length} live since ${fmtWhen(live)}`};
+  return {k: "off", t: "– changed again before the EA took it in"};
+}
+/* A decision with no change-log record (made before 12-04): the first dial the EA took in that was seen on the VPS
+   at least 75 minutes after it (rebuilt within the hour + the 15-minute push, so it carries the change). */
+const LP_DIAL_LAG = 4500;
+function lpApplyMark(at){
+  const L = LOOP && LOOP.live;
+  if(!L || !Array.isArray(L.applied)) return null;
+  const a = L.applied.find(x => x && x[1] != null && x[1] >= at + LP_DIAL_LAG);
+  if(a) return {k: "ok", t: `✓ live since ${fmtWhen(a[0])}${a[2] === "start" ? " (at the EA's start)" : ""}`};
+  if(L.newest_seen != null && L.newest_seen >= at + LP_DIAL_LAG) return {k: "wait", t: "… " + LP_TAKES};
+  return {k: "wait", t: "… goes out with the next dial"};
+}
 const LP_SHOWN = 25;
 /* the Back of a job opened from Changes (renderResultsJob / renderInProgressJob; the [data-rback] handler) */
 const LP_BACK = '<button type="button" class="backbtn" data-rback="loop">‹ Live loop</button>';
@@ -22543,7 +22630,7 @@ function lpEvents(){
     const key = r.regime + "|" + r.bucket_id + "|" + r.group_id;
     const latest = Math.max(...(LEDGER || []).filter(x => x && x.regime + "|" + x.bucket_id + "|" + x.group_id === key)
       .map(x => Number(x.round_no) || 0));
-    ev.push({at: at, kind: "round", regime: r.regime, bucket: r.bucket_id, job: String(r.round_no),
+    ev.push({at: at, kind: "round", regime: r.regime, bucket: r.bucket_id, job: String(r.round_no), group: r.group_id,
              undone: undone[key] != null && Number(r.round_no) === latest,
              title: `${humanize(r.group_id)} · round ${r.round_no}`,
              text: kept ? "The round ended on the values before it (see its checks)"
@@ -22570,7 +22657,8 @@ function lpEvents(){
   (g.unseen || []).forEach(c => {
     if((c.status !== "done" && c.status !== "failed") || c.at == null || c.at < since) return;
     const w = c.writes || [], gs = c.gates || [], held = gs.filter(x => x.decision === "keep").length;
-    ev.push({at: c.at, kind: "unseen", regime: c.regime, bucket: c.bucket_id,
+    ev.push({at: c.at, kind: "unseen", regime: c.regime, bucket: c.bucket_id, nothing: !w.length,
+             vals: w.map(x => ({name: x.name, new: x.new})),
              title: `Gate check after ${lpPassWords(c.pass)}`,
              text: w.length ? w.map(x => `${lpName(x.name)} ${swVal(x.old)} → ${swVal(x.new)}`).join(", ") +
                               ` · ${held} of ${gs.length} held up on 2021-24`
@@ -22586,6 +22674,7 @@ function lpEvents(){
     const c = ckById[a.checkpoint_id] || {};
     const moved = sw.filter(s => s && s.ref && s.ref.checkpoint === a.checkpoint_id);
     ev.push({at: at, kind: "ck", regime: a.regime, bucket: a.bucket_id, ck: a.checkpoint_id,
+             vals: moved.map(s => ({name: s.setting, new: s.new})),
              title: ckCap(c.title || a.switch || "checkpoint"),
              text: `${c.verdict ? ckCap(String(c.verdict).toLowerCase()) + " · " : ""}` +
                    `${a.by === "auto" ? "the fleet applied" : "applied"} ${a.pick ? "“" + spaceOut(a.pick) + "”" : "its answer"}` +
@@ -22597,9 +22686,78 @@ function lpEvents(){
     const at = lpTs(s.at);
     if(at == null || at < since) return;
     ev.push({at: at, kind: "hand", regime: s.regime, bucket: s.bucket_id, title: lpName(s.setting),
+             vals: [{name: s.setting, new: s.new}],
              text: `${swVal(s.old)} → ${swVal(s.new)}${s.why ? " · " + s.why : ""}${s.who ? " · " + s.who : ""}`});
   });
+  lpStage1(ev, since);
   return ev.sort((a, b) => b.at - a.at);
+}
+/* 2026-12-04 -- each bucket save that moved something joins the decision it belongs to (its values, and whether
+   they are live); a save no decision above names is its own row (a hold, a tool, a hand edit ...). Then the live
+   dial's changes, the live chart's .set, and the EA's starts and updates. */
+const LP_ATTACH = {round: "round", orig: "keep original", ck: "checkpoint", unseen: "unseen check"};
+function lpStage1(ev, since){
+  const recs = ((LOOP && LOOP.changelog) || {}).records || [], used = new Set();
+  const same = (r, e) => r.regime === e.regime && String(r.bucket_id) === String(e.bucket);
+  ev.forEach(e => {
+    const cause = LP_ATTACH[e.kind];
+    if(!cause || (e.kind === "orig" && !/^Put the values/.test(e.text))) return;
+    const mine = recs.filter((r, k) => !used.has(k) && r.cause === cause && same(r, e) &&
+      (e.group ? r.group_id === e.group : true) && Math.abs(Number(r.at) - e.at) < (e.kind === "round" ? 6 * 3600 : 3600));
+    if(!mine.length) return;
+    mine.forEach(r => used.add(recs.indexOf(r)));
+    e.cl = mine;
+    const vals = mine.filter(r => (r.rows || []).some(c => c.field !== "hold"));
+    if(vals.length) e.text += " · moved " + vals.map(r => lpRowsText(r.rows, r.n)).join("; ");
+  });
+  recs.forEach((r, k) => {
+    if(used.has(k) || r.at == null || r.at < since) return;
+    const extra = [r.why, r.who || r.writer].filter(Boolean).join(" · ");
+    const why = (r.rows || []).map(c => c.why).find(Boolean);
+    ev.push({at: Number(r.at), kind: r.cause === "hand edit" ? "hand" : "fleet", regime: r.regime, bucket: r.bucket_id,
+             group: r.group_id, title: `${LP_CAUSE[r.cause] || spaceOut(r.cause || "change")}` +
+               (r.group_id ? " · " + humanize(r.group_id) : ""),
+             text: lpRowsText(r.rows, r.n) + (why && !r.why ? " · " + why : "") + (extra ? " · " + extra : ""), cl: [r]});
+  });
+  const L = (LOOP && LOOP.live) || {};
+  (L.dial || []).forEach(d => {
+    if(d.at == null || d.at < since) return;
+    const bk = (d.buckets || []).map(x => String(x).split("|")), one = bk.length === 1 && bk[0][1] !== "*";
+    const rows = (d.rows || []).map(c => (!one && c.regime && c.bucket_id != null ? bktName(c.regime, c.bucket_id) + " " : "") +
+      (c.old == null ? `${lpName(c.name)} new at ${lpVal(c.new)}` : c.new == null ? `${lpName(c.name)} dropped`
+                     : `${lpName(c.name)} ${lpVal(c.old)} → ${lpVal(c.new)}`));
+    ev.push({at: Number(d.at), kind: "dial", regime: bk.length === 1 && bk[0][0] !== "*" ? bk[0][0] : null,
+             bucket: one ? Number(bk[0][1]) : null, dial: d,
+             title: `${lpPlural(d.n, "value")} changed` + (bk.length > 1 ? ` in ${lpPlural(bk.length, "bucket")}` : ""),
+             text: rows.join(", ") + (d.n > rows.length ? ` +${d.n - rows.length} more` : "")});
+  });
+  (L.sets || []).forEach(s => {
+    if(s.at == null || s.at < since) return;
+    const r = s.rows || [], vals = r.filter(c => c.field === "value"), add = r.filter(c => c.field === "added");
+    const words = [vals.length ? vals.slice(0, 6).map(c => `${spaceOut(c.name)} ${lpVal(c.old)} → ${lpVal(c.new)}`)
+                     .join(", ") + (s.values > 6 ? ` +${s.values - 6} more` : "") : "",
+                   s.added ? lpPlural(s.added, "new input") + (add.length ? ": " + add.slice(0, 4)
+                     .map(c => `${spaceOut(c.name)} ${lpVal(c.new)}`).join(", ") + (s.added > 4 ? " …" : "") : "") : "",
+                   s.removed ? `${s.removed} dropped` : ""].filter(Boolean);
+    ev.push({at: Number(s.at), kind: "ea", title: s.ea !== s.ea_was ? `Live chart: ${s.ea_was} → ${s.ea}` : "The live chart's .set",
+             text: words.join(" · ") || "no input changed"});
+  });
+  (L.starts || []).forEach(s => {
+    if(s.at == null || s.at < since) return;
+    ev.push({at: Number(s.at), kind: "ea", title: `The EA started: ${pgVer(s.version)}`,
+             text: s.compiled ? `its build was compiled ${s.compiled} (VPS clock); a start loads the dial in place`
+                              : "a start loads the dial in place"});
+  });
+  (L.updates || []).forEach(u => {
+    if(u.utc == null || u.utc < since || (u.status === "applied" && !u.attach)) return;
+    const ok = u.status === "applied";
+    ev.push({at: Number(u.utc), kind: "ea", title: "EA update on the VPS",
+             text: ok ? `installed ${u.publish_id || "the shelf"}` + (u.attach === "attached" ? " and re-attached the chart" :
+                        u.attach ? ` (${u.attach})` : "")
+                      : `${u.status === "waiting_for_flat" ? "waits for flat" : String(u.status || "?")}` +
+                        (u.verdict ? ": " + lpVerdict(u.verdict) : "") + (u.publish_id ? ` · brings ${u.publish_id}` : ""),
+             wait: !ok && u.status === "waiting_for_flat" ? "… waits for the VPS to be flat" : null});
+  });
 }
 /* Has the VPS got it? A change made before the newest dial was built is in that dial; the VPS has that dial when its
    newest file is the same file. A round a check undid later is marked so -- it is no longer what live trades on. */
@@ -22607,6 +22765,24 @@ function lpMark(e){
   const d = (LOOP && LOOP.dial) || {};
   if(e.undone) return {k: "off", t: "↩ undone by a check"};
   if(e.kind === "round" && /values before it/.test(e.text)) return {k: "off", t: "– nothing changed"};
+  if(e.kind === "ea") return e.wait ? {k: "wait", t: e.wait} : {k: "", t: ""};
+  if(e.kind === "dial"){
+    const x = e.dial || {};
+    if(x.state === "live") return {k: "ok", t: `✓ live since ${fmtWhen(x.live)}`};
+    if(x.state === "waiting") return {k: "wait", t: "… " + LP_TAKES};
+    return x.live != null ? {k: "ok", t: `✓ partly live since ${fmtWhen(x.live)} (some changed again first)`}
+                          : {k: "off", t: "– changed again before the EA took it in"};
+  }
+  if(e.cl && e.cl.length){
+    const m = lpClMark(e.cl);
+    if(m) return m;
+    if(e.kind === "fleet" || e.kind === "hand") return {k: "", t: ""};
+  }
+  if(e.nothing) return {k: "off", t: "– nothing moved"};
+  const dm = lpDialMatch(e);
+  if(dm) return dm;
+  const am = lpApplyMark(e.at);
+  if(am) return am;
   if(d.published_at == null) return {k: "", t: ""};
   if(e.at > d.published_at) return {k: "wait", t: "… goes out with the next dial"};
   if(d.on_vps === true) return {k: "ok", t: "✓ on the VPS"};
@@ -22615,24 +22791,42 @@ function lpMark(e){
 }
 function lpNowHtml(){
   const L = LOOP || {}, d = L.dial || {}, now = Date.now() / 1000;
-  const marks = lpEvents().map(lpMark).filter(m => m.k !== "off");      // a round that moved nothing is no change
+  const marks = lpEvents().filter(e => e.kind !== "dial" && e.kind !== "ea")
+    .map(lpMark).filter(m => m.k !== "off");                            // a round that moved nothing is no change
   const ev = marks, waiting = marks.filter(m => m.k === "wait").length, onv = marks.filter(m => m.k === "ok").length;
   const dial = d.published_at != null
     ? `The newest dial was built <b>${esc(lvAgo(Math.max(0, now - d.published_at)))}</b>` +
       (d.on_vps === true ? " and the VPS has it."
         : d.on_vps === false ? " — the VPS does not have it yet; the push checks every 15 minutes." : ".")
     : "No published dial found.";
-  const ea = d.ea_load
-    ? `The EA last read its dial ${d.ea_load.kind === "start" ? "when it started" : "at a daily reload"}: ` +
+  const lv = L.live || null, la = lv && lv.last_apply;
+  const ea = la && la.at != null
+    ? `The EA last took in a dial <b>${esc(lvAgo(Math.max(0, now - la.at)))}</b> ` +
+      `(${la.how === "start" ? "when it started" : "its hourly check"})` +
+      (lv.waiting ? ` · <b>${lv.waiting}</b> dial value${lv.waiting === 1 ? "" : "s"} waiting for its next check.` : " · nothing waiting.")
+    : d.ea_load
+    ? `The EA last read its dial ${d.ea_load.kind === "start" ? "when it started" : "at a reload"}: ` +
       `<b>${Number(d.ea_load.rows).toLocaleString("en-US")}</b> rows (broker time ${esc(d.ea_load.at)}).` : "";
-  const road = [["1", "Decision", "a round, a check or a checkpoint changes a bucket's values"],
+  const st = lv && (lv.starts || []).length ? lv.starts[lv.starts.length - 1] : null;
+  const build = st ? `, the build compiled ${esc(st.compiled || "?")} (VPS clock), started ${esc(fmtWhen(st.at))}` : "";
+  const vu = L.vps_update || {}, pend = vu.pending, last = vu.last;
+  const upd = pend
+    ? `<div class="lv-line"><span class="lp-mark wait">An EA update is waiting on the VPS</span>: it brings ` +
+      `<b>${esc((last && last.publish_id) || "the shelf")}</b> and waits for flat` +
+      (last && last.verdict ? ` (${esc(lpVerdict(last.verdict))})` : "") + ` · since ${esc(fmtWhen(pend.since))}, ` +
+      `${pend.checks || 0} check${pend.checks === 1 ? "" : "s"}, the last ${esc(lvAgo(Math.max(0, now - pend.checked)))}` +
+      (last && last.applied_before ? ` · the VPS runs ${esc(last.applied_before)}` : "") + `.</div>`
+    : last && last.status === "applied"
+    ? `<div class="lv-line">The VPS took its last EA update ${esc(fmtWhen(last.at))}` +
+      (last.publish_id ? ` (${esc(last.publish_id)})` : "") + `.</div>` : "";
+  const road = [["1", "Decision", "a round, a check, a checkpoint, a hold or a hand edit changes a bucket's values"],
                 ["2", "Dial", "rebuilt from every bucket at least once an hour"],
                 ["3", "VPS", "the push sends a changed dial within 15 minutes"],
-                ["4", "EA", "reads the new dial at a daily candle, while it holds no trade"]];
-  return `<div class="lv-line">Live runs <b>${esc(pgVer(L.ea))}</b> on the VPS. ${dial}</div>` +
-    (ea ? `<div class="lv-line">${ea}</div>` : "") +
+                ["4", "EA", "takes the new dial in at its hourly check while it holds no trade, or when it starts"]];
+  return `<div class="lv-line">Live runs <b>${esc(pgVer(L.ea))}</b> on the VPS${build}. ${dial}</div>` +
+    (ea ? `<div class="lv-line">${ea}</div>` : "") + upd +
     `<div class="lv-line">This epoch: <b>${ev.length}</b> change${ev.length === 1 ? "" : "s"} to what live trades on` +
-    (ev.length ? ` · <b>${onv}</b> on the VPS${waiting ? ` · <b>${waiting}</b> waiting` : ""}` : "") + `.</div>` +
+    (ev.length ? ` · <b>${onv}</b> live${waiting ? ` · <b>${waiting}</b> waiting` : ""}` : "") + `.</div>` +
     `<div class="tlab lp-sub">How a change reaches live</div><div class="lp-road">` +
     road.map(([n, t, w]) => `<div class="lp-rs"><span class="lp-dot">${n}</span><b>${t}</b><span>${w}</span></div>`)
       .join("") + `</div>`;
@@ -22666,8 +22860,10 @@ function lpChangesHtml(){
   }).join("");
   return chips + rows + (pick.length > shown.length
     ? `<button type="button" class="lp-more" data-lpmore>Show all ${pick.length}</button>` : "") +
-    `<div class="vhcap">Scores are the optimizer's own measure: total R over the worst R drawdown. "Next dial": made ` +
-    `after the newest dial was built, so it goes out with the next one.</div>`;
+    `<div class="vhcap">Scores are the optimizer's own measure: total R over the worst R drawdown. "Live since": the ` +
+    `EA's own log says it took in a dial carrying the change (its hourly check, or a start). "Next dial": no dial ` +
+    `carries it yet. Live dial rows are the dial itself, change by change; EA &amp; .set are the chart, starts and ` +
+    `updates on the VPS.</div>`;
 }
 function lpChecksHtml(){
   const g = (LOOP && LOOP.guards) || {}, since = lpSince();
@@ -22816,6 +23012,14 @@ function lnNum(v){
   const a = Math.abs(v);
   return (v < 0 ? "−" : "") + (a < 10 ? a.toFixed(2) : a.toFixed(1));
 }
+/* 2026-12-04 (stage 1) -- the record keeps its history: the last few edits under each item */
+function lnHist(h){
+  if(!h || !h.edits) return "";
+  const one = e => `${esc(fmtWhen(e.at))} ` + [e.status ? `${esc(e.status[0] || "new")} → ${esc(e.status[1])}` : "",
+    (e.fields || []).length ? esc(e.fields.map(spaceOut).join(", ").toLowerCase()) : ""].filter(Boolean).join(" · ");
+  return `<div class="tnote">History: ${(h.last || []).map(one).join("; ")}` +
+    (h.edits > (h.last || []).length ? ` (${h.edits} edits)` : "") + `</div>`;
+}
 function lpLearnHtml(){
   const L = LOOP && LOOP.learning, items = L && Array.isArray(L.items) ? L.items : [];
   if(!items.length)
@@ -22836,7 +23040,7 @@ function lpLearnHtml(){
       (x.what ? `<div class="tnote">${esc(x.what)}</div>` : "") + cmp +
       (x.verdict ? `<div class="lv-line">${esc(x.verdict)}</div>` : "") +
       (x.risk ? `<div class="lv-line warn">${esc(x.risk)}</div>` : "") +
-      (x.next ? `<div class="tnote">Next: ${esc(x.next)}</div>` : "") + `</div>`;
+      (x.next ? `<div class="tnote">Next: ${esc(x.next)}</div>` : "") + lnHist(x.history) + `</div>`;
   };
   return (shown.length ? shown.map(row).join("") : '<div class="tnote">Nothing open right now.</div>') +
     (sorted.length > shown.length
