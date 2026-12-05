@@ -2301,7 +2301,7 @@ function offRegimesLine(){
    is no service worker, so a stale copy is normal and expected. What was
    missing is any way to SAY so. publish.py rewrites this line as it commits;
    "dev" means the file was never published, which is what the preview shows. */
-const APP_BUILD = "20261204-155237";
+const APP_BUILD = "20261204-185131";
 
 let FLEET = [], LEDGER = [], SEEDS = [], FAILURES = [], BUCKETS = [], TIMELINES = [];
 let CURVES = [];
@@ -22457,8 +22457,8 @@ function pgByVersion(S){
    (live trades back into the tests). Data: d.live_loop (app_snapshot.collect_live_loop) with the ledger, checkpoints
    and switches the snapshot already carries. */
 let LOOP = null;            // d.live_loop
-const LP_BLOCKS = [["now", "Now"], ["learn", "Learning"], ["changes", "Changes"], ["checks", "Checks"],
-                   ["feedback", "Feedback"], ["slots", "Slots"]];
+const LP_BLOCKS = [["now", "Now"], ["learn", "Learning"], ["road", "Road to live"], ["changes", "Changes"],
+                   ["checks", "Checks"], ["feedback", "Feedback"], ["slots", "Slots"]];
 const LP = {filt: "all", all: false};
 const LP_KIND = {round: ["Round", "gold"], orig: ["Original test", "ckhold"], retest: ["Re-test", "ckhold"],
                  unseen: ["Unseen years", "warn"], ck: ["Checkpoint", "range"], hand: ["By hand", "bull"],
@@ -22970,8 +22970,8 @@ function lpFeedHtml(){
       "tester trades like live. Run by hand.", s3) +
     step("4", dot.j, "Judge", "Which backtest number predicts live. It needs 30 live trades in each of 5 buckets before " +
       "the answer means anything.", s4) +
-    step("5", "", "Use", "Not built yet. When one backtest number tracks live, it can become what the optimizer aims " +
-      "at, or weigh what goes live. That will be your call.", "") +
+    step("5", L.road ? "ok" : "", "Use", "The road to live (above): a proposal is benched, goes live on your go with " +
+      "its values held, and is measured here against its bench — kept or rolled back, your call.", "") +
     `<button type="button" class="lp-link" data-go="progress">The full table: Progress › Backtest vs live</button>`;
 }
 function renderLoop(){
@@ -22983,6 +22983,7 @@ function renderLoop(){
   return '<div class="home">' + back + secBar("lp", LP_BLOCKS) +
     `<div class="lv-blk" id="lpb-now"><div class="section-label">Now</div>${card(lpNowHtml())}</div>` +
     `<div class="lv-blk" id="lpb-learn"><div class="section-label">Learning</div>${card(lpLearnHtml())}</div>` +
+    `<div class="lv-blk" id="lpb-road"><div class="section-label">Road to live</div>${card(lpRoadHtml())}</div>` +
     `<div class="lv-blk" id="lpb-changes"><div class="section-label">Changes this epoch</div>${card(lpChangesHtml())}</div>` +
     `<div class="lv-blk" id="lpb-checks"><div class="section-label">Checks a pick must pass</div>${card(lpChecksHtml())}` +
     `</div>` +
@@ -22990,6 +22991,125 @@ function renderLoop(){
     `<div class="lv-blk" id="lpb-slots"><div class="section-label">Slot watch</div>${card(lpSlotsHtml())}</div>` +
     '</div>';
 }
+/* 2026-12-04 -- THE ROAD TO LIVE (live-loop stages 3 + 4; live_loop.py, run by the Laptop's hourly check): every
+   proposal on its way to live -- values for a bucket (the bench's 6 bucket tests, then your go, then the dial with the
+   values held, then measured on live, then kept or rolled back), a handover (a group whose rounds stopped gaining), or
+   live sizing -- with its buttons (POST /loop -> live_loop.request). */
+const LL_STATE = {"proposed": ["Proposed", "range"], "benching": ["On the bench", "range"],
+  "awaiting go": ["Waits for your go", "gold"], "bench lost": ["Bench lost", "warn"], "approved": ["Go given", "gold"],
+  "live": ["Live", "bull"], "kept": ["Kept", "bull"], "rolling back": ["Rolling back", "warn"],
+  "rolled back": ["Rolled back", ""], "declined": ["Declined", ""], "withdrawn": ["Withdrawn", ""],
+  "failed": ["Failed", "warn"], "released": ["Released", ""], "superseded": ["Superseded", ""]};
+const LL_ACT = {go: "Go", decline: "Decline", withdraw: "Withdraw", rollback: "Roll back", keep: "Keep"};
+const LL_ENDED = ["rolled back", "declined", "withdrawn", "failed", "released", "superseded", "bench lost"];
+const LLSENT = {};
+function lpRoadHtml(){
+  const R = LOOP && LOOP.road;
+  if(!R) return '<div class="tnote">No road yet: the Laptop writes it at its next hourly check, and the publisher ' +
+    'that builds this snapshot needs the update.</div>';
+  const st = R.settings || {}, now = Date.now() / 1000;
+  const yn = x => x ? "yes" : "no";
+  const r1 = x => x == null ? "–" : (x >= 0 ? "+" : "") + Number(x).toFixed(1) + " R";
+  const pf = x => x == null ? "–" : Number(x).toFixed(2);
+  const num = x => x == null ? "?" : String(+Number(x).toFixed(4));
+  const pend = {};
+  (R.pending || []).forEach(q => { if(q && q.proposal) pend[q.proposal] = q; });
+  const head = `<div class="tnote">A proposal runs: <b>the bench</b> (the bucket as it is and with the values, on Y1, ` +
+    `Y2 and the unseen years — 6 bucket tests, judged in R: Y2 net and PF up, Y1 PF down no more than 15 %, the unseen ` +
+    `years and the six-year net not lower) → <b>your go</b> → <b>the dial</b> (the values held, so rounds leave them ` +
+    `alone) → <b>measured on live</b> → <b>kept or rolled back</b>, your call again. Your go is needed for values: ` +
+    `${yn(st.values_need_go)} · handovers: ${yn(st.handover_needs_go)}.</div>`;
+  const props = R.proposals || [];
+  const one = p => {
+    const tag = LL_STATE[p.state] || [p.state, ""];
+    const kind = p.kind === "handover" ? "Handover · " + esc(spaceOut(stripRegime(p.group_id || "")))
+      : p.kind === "sizing" ? "Live sizing" : "Values";
+    const where = p.kind === "sizing" ? "Whole account" : esc(p.bucket || bktName(p.regime, p.bucket_id));
+    let h = `<div class="lp-chk"><div class="sw-h"><span class="tby">${esc(fmtWhen(p.created_at))}</span>` +
+      `<span class="sw-s">${where} · ${kind}</span><span class="chip ${tag[1]}">${esc(tag[0])}</span></div>`;
+    if(p.why) h += `<div class="tnote">${esc(p.why)}</div>`;
+    const vals = Object.entries(p.values || {});
+    if(vals.length) h += `<div class="lv-line">` + vals.slice(0, 6).map(([n, v]) =>
+      `${esc(spaceOut(stripRegime(n)))} <b>${esc(num(v[0]))} → ${esc(num(v[1]))}</b>`).join(" · ") +
+      (vals.length > 6 ? ` · +${vals.length - 6} more` : "") + `</div>`;
+    if(p.kind === "handover" && p.names_n) h += `<div class="lv-line">${p.names_n} setting${p.names_n === 1 ? "" : "s"} ` +
+      `held here on the go; the rounds stop sweeping them.</div>`;
+    if(p.rows) h += `<div class="lv-line">` + p.rows.map(r => `${esc(bktName(r.tree, r.bucket_id))} #${r.entry} ` +
+      `<b>${esc(String(r.risk_pct))} %</b>`).join(" · ") + `</div>`;
+    const b = p.bench;
+    if(b){
+      h += b.verdict ? `<div class="lv-line"><b>Bench ${b.verdict.passed ? "passed" : "lost"}:</b> ` +
+          `${esc((b.verdict.lines || []).join(" · "))}</div>`
+        : `<div class="lv-line">Bench: <b>${b.done}</b> of ${b.of} tests in</div>`;
+      const a = b.arms || {}, yr = {Y1: "Y1", Y2: "Y2", U: "Unseen"};
+      if(b.done) h += `<div class="lv-line">` + ["Y1", "Y2", "U"].map(y => {
+        const x = a["B_" + y] || {}, z = a["P_" + y] || {};
+        return `${yr[y]}: ${r1(x.net)} PF ${pf(x.pf)} → <b>${r1(z.net)} PF ${pf(z.pf)}</b>`;
+      }).join(" · ") + `</div>`;
+    }
+    const ap = p.applied;
+    if(ap) h += `<div class="lv-line">Applied ${esc(fmtWhen(ap.at))}` + (p.kind === "values"
+      ? " · dial " + (ap.dial && ap.dial.ok ? "published" : "<b>not published</b>" +
+                      (ap.dial && ap.dial.error ? ": " + esc(ap.dial.error) : "")) : "") + `</div>`;
+    const m = p.measure;
+    if(m && m.says) h += `<div class="lv-line">${esc(m.says)}` + (m.n ? ` · ${m.n} live trade${m.n === 1 ? "" : "s"}` +
+      (m.mean_r == null ? "" : `, ${(m.mean_r >= 0 ? "+" : "") + Number(m.mean_r).toFixed(2)} R a trade`) +
+      (m.bench_r == null ? "" : ` (bench ${(m.bench_r >= 0 ? "+" : "") + Number(m.bench_r).toFixed(2)})`) : "") + `</div>`;
+    if(p.ended) h += `<div class="tnote">${esc(p.ended.what || "")}${p.ended.at ? " · " + esc(fmtWhen(p.ended.at)) : ""}</div>`;
+    const q = pend[p.id] || LLSENT[p.id];
+    if(q) h += `<div class="lv-line"><b>${esc(LL_ACT[q.action] || q.action)} sent</b> — the Laptop takes it at its ` +
+      `next hourly check.</div>`;
+    else if((p.actions || []).length) h += `<div class="lp-foot" style="justify-content:flex-end;gap:8px">` + p.actions.filter(a => a !== "withdraw").map(a =>
+      `<button type="button" class="tman" style="margin-left:0" data-llact="${esc(a)}" data-llid="${esc(p.id)}">` +
+      `${esc(a === "go" && p.kind === "handover" ? "Hand over" : LL_ACT[a] || a)}</button>`).join(" ") + `</div>`;
+    return h + `</div>`;
+  };
+  const open = props.filter(p => !LL_ENDED.includes(p.state));
+  const ended = props.filter(p => LL_ENDED.includes(p.state));
+  let body = open.length ? open.map(one).join("")
+    : `<div class="lv-line">No proposal on the road. The learner that proposes values is the next design step; until ` +
+      `then a proposal comes by hand, or as a handover when a group's rounds stop gaining.</div>`;
+  if(ended.length) body += `<div class="section-label" style="margin-top:10px">Ended</div>` + ended.slice(0, 5).map(one).join("");
+  const g = R.gains || {}, ex = g.exhausted || [], counts = R.live_counts || {};
+  const lc = Object.keys(counts).map(k => { const s = k.split("|"); return [s[0], Number(s[1]), counts[k]]; })
+    .sort((a, b) => b[2] - a[2]);
+  const foot = `<div class="lv-line">Round gains kept: <b>${g.rounds || 0}</b> rounds of ${g.groups || 0} groups · ` +
+      `<b>${ex.length}</b> group${ex.length === 1 ? "" : "s"} exhausted (the last ${g.rounds_needed || 2} rounds each ` +
+      `under ${Math.round((g.cut || 0.02) * 100)} % R/DD)</div>` +
+    `<div class="lv-line">Live sizing: ${esc(R.sizing || "–")}</div>` +
+    `<div class="lv-line">Learning from live waits for ${R.live_min || 30} V3.4 live trades a bucket: ` +
+      lc.map(x => `${esc(bktName(x[0], x[1]))} ${x[2]}`).join(" · ") + `</div>` +
+    (R.built ? `<div class="tnote">Checked ${esc(lvAgo(Math.max(0, now - R.built)))}</div>` : "");
+  return head + body + foot;
+}
+document.addEventListener("click", e => {
+  const ll = e.target.closest("[data-llact]");
+  if(!ll) return;
+  const act = ll.getAttribute("data-llact"), id = ll.getAttribute("data-llid");
+  const p = ((LOOP && LOOP.road && LOOP.road.proposals) || []).find(x => x.id === id) || {};
+  const what = {
+    go: p.kind === "handover" ? "Hand this group over to the live loop? Its settings here are held, and the rounds stop " +
+        "sweeping them." : p.kind === "sizing" ? "Put these risk sizes live? They reach the dial at the next hourly check."
+      : "Put these values live? They are written to the bucket, held, and sent to the dial at the next hourly check.",
+    decline: "Decline this proposal? Its bench tests that have not started are cancelled.",
+    rollback: p.kind === "handover" ? "Give this group back to the rounds? Its holds are released."
+      : "Roll this back? The old values (and their old holds) come back, and the dial is republished.",
+    keep: "Keep it? The live loop keeps owning these settings."}[act] || act;
+  if(!window.confirm(what)) return;
+  const base = apiBase();
+  if(!base){ window.alert("There's no Laptop link on this phone — not sent."); return; }
+  ll.disabled = true;
+  fetch(base + "/loop", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({proposal: id, action: act, by: "Trevor (app)"})})
+    .then(r => r.json().catch(() => ({})).then(j => ({ok: r.status === 202, status: r.status, j: j})))
+    .then(x => {
+      if(x.ok){ LLSENT[id] = {action: act, at: Date.now()}; repaintLoop(); return; }
+      ll.disabled = false;
+      window.alert(x.status === 404 ? "The fleet's link hasn't loaded this update yet — not sent."
+                                    : (x.j.error || ("Not sent: HTTP " + x.status)));
+    })
+    .catch(() => { ll.disabled = false; window.alert("No answer from the fleet — not sent. Check Tailscale."); });
+});
 /* 2026-11-10 -- THE SLOT WATCH (app_snapshot._loop_slots / slot_watch.snapshot): per bucket, how its trades open at
    once live -- the follow-ups (the 2nd / 3rd / 4th trade) and their R, the share of time it sat at its cap, the
    follow-ups turned away -- and the last check live started early. It never changes a setting. */
