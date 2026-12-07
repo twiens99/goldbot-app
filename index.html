@@ -2301,7 +2301,7 @@ function offRegimesLine(){
    is no service worker, so a stale copy is normal and expected. What was
    missing is any way to SAY so. publish.py rewrites this line as it commits;
    "dev" means the file was never published, which is what the preview shows. */
-const APP_BUILD = "20261204-185131";
+const APP_BUILD = "20261206-185402";
 
 let FLEET = [], LEDGER = [], SEEDS = [], FAILURES = [], BUCKETS = [], TIMELINES = [];
 let CURVES = [];
@@ -23067,9 +23067,36 @@ function lpRoadHtml(){
   const open = props.filter(p => !LL_ENDED.includes(p.state));
   const ended = props.filter(p => LL_ENDED.includes(p.state));
   let body = open.length ? open.map(one).join("")
-    : `<div class="lv-line">No proposal on the road. The learner that proposes values is the next design step; until ` +
-      `then a proposal comes by hand, or as a handover when a group's rounds stop gaining.</div>`;
+    : `<div class="lv-line">No proposal on the road. One comes from the gate learner (below), by hand, or as a ` +
+      `handover when a group's rounds stop gaining.</div>`;
   if(ended.length) body += `<div class="section-label" style="margin-top:10px">Ended</div>` + ended.slice(0, 5).map(one).join("");
+  /* 2026-12-06 -- THE GATE LEARNER (gate_learner.py, inside the Laptop's hourly tick): a line per bucket -- its
+     measuring runs, the dump's age, the guard, today's R / DD on the unseen years and the best single gate change. */
+  const GL = R.gate_learner;
+  if(GL){
+    const rd = x => x == null ? "–" : Number(x).toFixed(2);
+    const fw = GL.fit_window || [];
+    body += `<div class="section-label" style="margin-top:10px">Gate learner</div>` +
+      `<div class="tnote">${GL.on ? "" : "<b>Off</b> (the gate_learner switch). "}One gate change a bucket at a ` +
+      `time, from the bucket's own all-gates-off run: fitted on the unseen years` +
+      (fw.length ? ` (${esc(String(fw[0]).slice(0, 4))}–${esc(String(fw[1]).slice(0, 4))})` : "") +
+      `, proposed when it beats today's R/DD by ${Math.round((GL.margin || 0.05) * 100)} % and keeps the trade ` +
+      `floor; the bench then judges Y1 / Y2. A bucket whose screen misses its real result by more than 10 % is ` +
+      `skipped.</div>` +
+      (GL.error ? `<div class="lv-line"><b>Error:</b> ${esc(GL.error)}</div>` : "") +
+      (GL.buckets || []).map(v => {
+        const d = v.dump, gd = v.guard, f = v.fit, best = f && f.best, bits = [];
+        if(d && d.at) bits.push(`dump ${esc(lvAgo(Math.max(0, now - d.at)))}` +
+          (d.all_off_trades != null ? ` (${d.all_off_trades} trades all-off)` : ""));
+        if(gd) bits.push(`guard <b>${gd.ok ? "passed" : "failed"}</b> (${r1(gd.screen_net)} screened, ` +
+          `${r1(gd.real_net)} real)`);
+        if(f && f.base) bits.push(`today R/DD ${rd(f.base.rdd)} on ${f.base.trades} trades` + (best
+          ? ` · best ${esc(spaceOut(stripRegime(best.name)))} ${esc(num(best.from))} → <b>${esc(num(best.to))}</b> ` +
+            `R/DD ${rd(best.score && best.score.rdd)}` : ""));
+        return `<div class="lv-line"><b>${esc(v.bucket || v.key || "")}</b>: ${esc(v.line || "")}` +
+          (bits.length ? `<br><span class="tby">${bits.join(" · ")}</span>` : "") + `</div>`;
+      }).join("");
+  }
   const g = R.gains || {}, ex = g.exhausted || [], counts = R.live_counts || {};
   const lc = Object.keys(counts).map(k => { const s = k.split("|"); return [s[0], Number(s[1]), counts[k]]; })
     .sort((a, b) => b[2] - a[2]);
