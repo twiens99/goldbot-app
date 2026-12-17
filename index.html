@@ -2301,7 +2301,7 @@ function offRegimesLine(){
    is no service worker, so a stale copy is normal and expected. What was
    missing is any way to SAY so. publish.py rewrites this line as it commits;
    "dev" means the file was never published, which is what the preview shows. */
-const APP_BUILD = "20261206-185402";
+const APP_BUILD = "20261217-020314";
 
 let FLEET = [], LEDGER = [], SEEDS = [], FAILURES = [], BUCKETS = [], TIMELINES = [];
 let CURVES = [];
@@ -20728,6 +20728,10 @@ function pfWhen(s){
   const card = (s.card || {}).name || "card";
   /* 2026-11-13: the line of credit first -- today's moves are for today; the card waits for its turn */
   const o = s.order;
+  /* 2026-12-16: today's moves pay the line of credit off -- the card gets the rest now, then from the next pay */
+  if(o && o.first === "loc" && o.loc_cleared)
+    return '<div class="fin-note">📅 <b>Do these now</b>' +
+      ((s.steps || []).some(x => x.when) ? " — a step with a date waits for that day." : ".") + "</div>";
   if(o && o.first === "loc" && (s.steps || []).some(x => !x.when))
     return `<div class="fin-note">📅 <b>Do the first steps now</b> — spare money pays the line of credit down ` +
       `the day it lands. The ${esc(card)}'s turn is ${esc(pfDay(o.card_on))}: upload the month-end statements ` +
@@ -20748,7 +20752,15 @@ function pfOrder(s){
   if(!o) return "";
   const card = esc(c.name || "Mastercard"), loc = esc(l.name || "line of credit");
   let t = "";
-  if(o.first === "loc" && l.owed > 0.005)
+  /* 2026-12-16: the line of credit paid off by today's moves -- the card next, wealthsimple only once the card is at zero */
+  if(o.first === "loc" && o.loc_cleared)
+    t = c.due > 0.005
+      ? `<b>${loc} paid off first</b> (${esc(finMoney(l.owed))}). Then the ${card}: everything chequing can spare ` +
+        `now, and the rest from your pay` + (o.card_due ? ` before its ${esc(finDate(o.card_due))} due date` : "") +
+        ". Wealthsimple gets money only once the card is at zero."
+      : `<b>${loc} paid off</b> (${esc(finMoney(l.owed))}). Nothing due on the ${card}: what's left pays any ` +
+        "balance on it, then goes to Wealthsimple.";
+  else if(o.first === "loc" && l.owed > 0.005)
     t = c.due > 0.005
       ? `<b>${loc} first.</b> The ${card} charges no interest on a statement paid in full by its due date; the ` +
         `line of credit charges every day. So spare money pays the line down now, and on ${esc(pfDay(o.card_on))} ` +
@@ -20919,8 +20931,10 @@ function pfSchedule(d){
     `until the next pay covers them, plus a <b>${esc(finMoney(bf.amount))} buffer</b>${esc(bfTill)} ` +
     `(${esc(bfFrom)}) so nothing dips into the overdraft. Everything above that goes to the debts — the ` +
     /* 2026-11-13: the line of credit first while the card waits for its turn */
-    (s.order && s.order.first === "loc" ? "line of credit first, the card on its turn.</div>"
-      : "highest rate first.</div>");
+    (s.order && s.order.first === "loc" ? (s.order.loc_cleared ? "line of credit first, then the card"
+      : "line of credit first, the card on its turn") : "highest rate first") +
+    /* 2026-12-16: Wealthsimple only once every debt is at zero */
+    ". Wealthsimple gets only what's left once both are at zero.</div>";
   /* CHEQUING, DAY BY DAY */
   if((s.calendar || []).length)
     h += `<div class="section-label">${esc(s.chequing.name)} until ${esc(finDate(s.next_plan))}</div>` + finCard(
