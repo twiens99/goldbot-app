@@ -2018,7 +2018,7 @@ header .lv-tabs.stuck{box-shadow:none;}
 .pf-mrow[aria-expanded="true"] .pf-chev{transform:rotate(90deg);color:var(--gold);}
 .pf-mrow:focus-visible{outline:2px solid var(--gold);outline-offset:-2px;}
 .pf-mtx{margin:0 -13px;background:var(--card);border-top:1px solid var(--line);}
-#pf-sim{scroll-margin-top:calc(var(--hdr,64px) + 10px);}          /* Find similar's list, clear of the header */
+#pf-sim,#pf-sched-bal{scroll-margin-top:calc(var(--hdr,64px) + 10px);}          /* Find similar's list, clear of the header */
 /* 2026-11-14 -- Find similar's tick boxes: the ticked ones change all at once */
 .pf-pick{display:flex;align-items:stretch;border-bottom:1px solid var(--line);}
 .pf-pick:last-child{border-bottom:0;}
@@ -2301,7 +2301,7 @@ function offRegimesLine(){
    is no service worker, so a stale copy is normal and expected. What was
    missing is any way to SAY so. publish.py rewrites this line as it commits;
    "dev" means the file was never published, which is what the preview shows. */
-const APP_BUILD = "20261217-020314";
+const APP_BUILD = "20261229-202022";
 
 let FLEET = [], LEDGER = [], SEEDS = [], FAILURES = [], BUCKETS = [], TIMELINES = [];
 let CURVES = [];
@@ -20784,10 +20784,25 @@ function pfSpan(months){
   if(m < 1) return Math.max(1, Math.round(m * 4.35)) + " week" + (Math.round(m * 4.35) > 1 ? "s" : "");
   return (Math.round(m * 10) / 10) + " month" + (m >= 1.05 ? "s" : "");
 }
+/* 2026-12-29 -- OLD BALANCES. The steps start from the last balances typed or on a statement, and a payment made
+   since then is not in them: followed as they are, they can pay the same bill twice. s.stale (personal.py) lists
+   the ones more than 3 days old; an older Laptop sends none. */
+function pfStale(s){
+  const old = s.stale || [];
+  if(!old.length) return "";
+  return '<div class="lv-note warn" role="alert"><b>⚠ Don\'t move money yet — these amounts use ' +
+    `${old.length > 1 ? "old balances" : "an old balance"}.</b><br>` +
+    old.map(b => `${esc(b.name)}: ${b.typed ? "typed" : "statement of"} ${esc(finDate(b.on))}, ` +
+      `${esc(b.days)} days ago`).join("<br>") +
+    "<br>Any payment you made since then isn't counted, so the steps could have you pay it twice." +
+    (old.some(b => b.typed) ? " If a balance hasn't changed, tick “still right today” when you save." : "") +
+    '<div class="fin-acts" style="margin-top:8px"><button type="button" class="fin-btn gold" ' +
+    'data-pf="schededit" data-jump="1">Type today\'s balances</button></div></div>';
+}
 function pfNowCard(s, title){
   const typedAll = String((s.chequing || {}).from || "").startsWith("typed");
   const kept = s.crypto_kept;
-  return `<div class="section-label">${esc(title)}</div>` + pfWhen(s) + pfOrder(s) +
+  return `<div class="section-label">${esc(title)}</div>` + pfStale(s) + pfWhen(s) + pfOrder(s) +
     '<div class="card"><div class="fin-rows">' + (s.steps.length ? s.steps.map((x, i) =>
       '<div class="fin-row" style="cursor:default">' +
       `<div><div class="fin-rt">${esc((i + 1) + ". " + pfStepText(x))}</div>` +
@@ -20992,7 +21007,7 @@ function pfSchedule(d){
   }
   /* TODAY'S BALANCES + THE RULES */
   const f = PF.form && PF.form.kind === "sched" ? PF.form : null;
-  h += '<div class="section-label">Balances and rules</div>';
+  h += '<div class="section-label" id="pf-sched-bal">Balances and rules</div>';
   if(f){
     h += '<div class="card"><div class="fin-form">' +
       '<div class="fin-note">Type what each account shows today; the ones you typed before stay until you change ' +
@@ -21001,6 +21016,10 @@ function pfSchedule(d){
       s.balances.map(b => pfFormField(esc(b.name + (b.owed ? " — owed" : "") +
           (b.typed_on ? " · typed " + finDate(b.typed_on) : "")), "bal:" + b.id, f["bal:" + b.id] || "",
         `inputmode="decimal" placeholder="${finAttr(finNum(b.balance))}"`)).join("") +
+      /* 2026-12-29: the same number saved again keeps its old day, so say when it is still right */
+      (s.balances.some(b => b.typed_on && b.typed_on < s.as_of)
+        ? `<label class="pf-check pf-once"><input type="checkbox" data-pff="still_right"${f.still_right ? " checked" : ""}>` +
+          "<span>The typed ones I didn't change are still right today</span></label>" : "") +
       pfFormField(`Chequing buffer (blank = automatic: ${esc(finMoney(bf.auto, false))})`, "buffer", f.buffer) +
       '<div class="fin-note">Type one when you know something\'s coming up; clear it to go back to the automatic one.</div>' +
       pfFormField("Overdraft interest, % a year", "overdraft_rate", f.overdraft_rate) +
@@ -21836,13 +21855,25 @@ document.addEventListener("click", e => {
     (s.balances || []).forEach(b => {
       if(b.typed != null) PF.form["bal:" + b.id] = String(b.owed ? Math.abs(b.typed) : b.typed);   // a debt: what's owed
     });
+    /* from the old-balance warning, on either tab: the form is on the Schedule tab, below the steps */
+    if(el.dataset.jump){
+      if(finTab() !== "schedule"){
+        FIN.tab = "schedule";
+        try{ localStorage.setItem(PF_TAB_KEY, FIN.tab); }catch(err){}
+      }
+      finRender();
+      const at = document.getElementById("pf-sched-bal");
+      if(at) at.scrollIntoView({block: "start"});
+      return;
+    }
   }
   else if(act === "schedsave" && PF.form && PF.form.kind === "sched"){
     /* every box, blank too: a blank one goes back to its statement, a filled one is kept (2026-11-13) */
     const f = PF.form, bal = {};
     ((d.schedule || {}).balances || []).forEach(b => { bal[b.id] = String(f["bal:" + b.id] ?? "").trim(); });
     pfSend({op: "schedule", balances: bal, overdraft_rate: f.overdraft_rate, goldbot_months: f.goldbot_months,
-            crypto_fee_pct: f.crypto_fee_pct, buffer: f.buffer}, () => { PF.form = null; });
+            crypto_fee_pct: f.crypto_fee_pct, buffer: f.buffer, still_right: !!f.still_right},
+           () => { PF.form = null; });
     return;
   }
   else if(act === "catcancel" && PF.form){
